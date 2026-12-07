@@ -1,0 +1,101 @@
+# Build pipeline -> consumer-service
+# ----------------------------------
+# Runs the build, then creates the build event JSON and calls scripts/adapter.py,
+# which POSTs it to consumer-service: POST <CONSUMER_API_URL>/api/v1/events/build
+#
+# Place this file in .github/workflows/ and adapter.py in scripts/ of your repo.
+name: Adapter_Sample_Workflow
+
+on:
+  workflow_dispatch:  # run manually from the Actions tab
+  push:
+    branches:
+      - "change_lead_time"
+
+env:
+  # Base URL of consumer-service (Settings > Secrets and variables > Actions > Variables).
+  CONSUMER_API_URL: ${{ vars.CONSUMER_API_URL }}
+  # What this pipeline builds; must already be loaded in consumer-service by a machine event.
+  MACHINE_CODE: MWL
+  VARIANT: "982"
+  ECM_CODE: INFO_DC
+  VERITY_ID: ""            # set when the build is for one of the ECM's verities
+  TEST_TYPE: Regression Test
+
+permissions:
+  contents: read
+  actions: read   # needed to look up the previous successful run of this workflow
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record start time
+        run: echo "BUILD_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history, so commits since the previous successful build can be listed
+
+      # Your build steps go here.
+      - name: Build
+        run: |
+          echo "Running build steps..."
+          sleep 10
+
+      # always() so failed and canceled runs are reported too.
+      # Change Lead Time: consumer-service takes, for the latest successful build, the median of
+      # (build endTime - commit time) over every commit included since the previous successful build.
+      - name: Send build event to consumer-service
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit_time=$(git log -1 --format=%cI 2>/dev/null || true)
+
+          # Head commit of the previous successful run of this workflow on this branch.
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id' 2>/dev/null || true)
+          prev_sha=""
+          if [ -n "$workflow_id" ]; then
+            prev_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?status=success&branch=$GITHUB_REF_NAME&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)
+          fi
+
+          # Commits included in this build: prev_sha..HEAD. Fall back to only HEAD when there is
+          # no previous successful run or its commit is no longer in history (e.g. force push).
+          if [ -n "$prev_sha" ] && git cat-file -e "$prev_sha^{commit}" 2>/dev/null \
+             && git merge-base --is-ancestor "$prev_sha" HEAD; then
+            echo "Previous successful build commit: $prev_sha"
+            commit_range="$prev_sha..HEAD"
+          else
+            echo "No usable previous successful build; using the head commit only."
+            commit_range="-1 HEAD"
+          fi
+          # JSON array of commit timestamps, e.g. ["2026-12-01T09:00:00Z", ...]
+          commit_times=$(git log --format=%cI $commit_range 2>/dev/null | jq -R . | jq -sc . || echo "[]")
+          echo "Commits in this build: $(echo "$commit_times" | jq length)"
+
+          # Quoted JSON string, or null when the value is empty.
+          str_or_null() { if [ -n "$1" ]; then echo "\"$1\""; else echo null; fi; }
+
+          event=$(cat <<EOF
+          {
+            "source": "github-adapter",
+            "buildId": "${GITHUB_WORKFLOW// /-}-${GITHUB_RUN_ID}-$(date -u +%Y%m%d%H%M%S)",
+            "machineCode": "$MACHINE_CODE",
+            "variant": "$VARIANT",
+            "ecmCode": "$ECM_CODE",
+            "verityId": $(str_or_null "$VERITY_ID"),
+            "status": "${{ job.status }}",
+            "startTime": "$BUILD_START",
+            "endTime": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "testType": "$TEST_TYPE",
+            "commitTime": $(str_or_null "$commit_time"),
+            "commitTimes": ${commit_times:-[]}
+          }
+          EOF
+          )
+
+          echo "$event"
+          python scripts/adapter.py --json "$event"
