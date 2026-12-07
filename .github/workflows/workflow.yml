@@ -96,6 +96,6 @@ jobs:
           }
           EOF
           )
-
+ 
           echo "$event"
           python scripts/adapter.py --json "$event"
