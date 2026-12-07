@@ -8,9 +8,6 @@ name: Adapter_Sample_Workflow
 
 on:
   workflow_dispatch:  # run manually from the Actions tab
-  push:
-    branches:
-      - "change_lead_time"
 
 env:
   # Base URL of consumer-service (Settings > Secrets and variables > Actions > Variables).
@@ -76,6 +73,26 @@ jobs:
           commit_times=$(git log --format=%cI $commit_range 2>/dev/null | jq -R . | jq -sc . || echo "[]")
           echo "Commits in this build: $(echo "$commit_times" | jq length)"
 
+          build_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          # Change Lead Time = median of (build end - commit time) over all commits in this build,
+          # as HH:MM:SS (hours may exceed 24). Only for successful builds; empty otherwise.
+          change_lead_time=""
+          if [ "${{ job.status }}" = "success" ]; then
+            change_lead_time=$(BUILD_END="$build_end" COMMIT_TIMES="$commit_times" python3 - <<'PY'
+          import json, os, statistics
+          from datetime import datetime
+          end = datetime.fromisoformat(os.environ["BUILD_END"].replace("Z", "+00:00"))
+          commits = json.loads(os.environ.get("COMMIT_TIMES") or "[]")
+          leads = [(end - datetime.fromisoformat(c.replace("Z", "+00:00"))).total_seconds() for c in commits]
+          if leads:
+              seconds = max(0, round(statistics.median(leads)))
+              print(f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}")
+          PY
+            ) || change_lead_time=""
+          fi
+          echo "Change Lead Time: ${change_lead_time:-n/a}"
+
           # Quoted JSON string, or null when the value is empty.
           str_or_null() { if [ -n "$1" ]; then echo "\"$1\""; else echo null; fi; }
 
@@ -89,13 +106,14 @@ jobs:
             "verityId": $(str_or_null "$VERITY_ID"),
             "status": "${{ job.status }}",
             "startTime": "$BUILD_START",
-            "endTime": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "endTime": "$build_end",
             "testType": "$TEST_TYPE",
             "commitTime": $(str_or_null "$commit_time"),
-            "commitTimes": ${commit_times:-[]}
+            "commitTimes": ${commit_times:-[]},
+            "changeLeadTime": $(str_or_null "$change_lead_time")
           }
           EOF
           )
- 
+
           echo "$event"
-          # python scripts/adapter.py --json "$event"
+          python scripts/adapter.py --json "$event"
