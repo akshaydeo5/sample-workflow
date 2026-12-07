@@ -8,6 +8,9 @@ name: Adapter_Sample_Workflow
 
 on:
   workflow_dispatch:  # run manually from the Actions tab
+  push:
+    branches:
+      - "change_lead_time"
 
 env:
   # Base URL of consumer-service (Settings > Secrets and variables > Actions > Variables).
