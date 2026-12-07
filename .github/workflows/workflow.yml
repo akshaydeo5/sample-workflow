@@ -119,4 +119,4 @@ jobs:
           )
 
           echo "$event"
-          # python scripts/adapter.py --json "$event"
+          python scripts/adapter.py --json "$event"
