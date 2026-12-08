@@ -1,0 +1,36 @@
+name: Build and report
+
+on:
+  push:
+    branches:
+      - "bat-adapter"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read   # lets the report script read this run's jobs
+
+jobs:
+  build:
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: echo Replace this step with your build commands
+
+  report:
+    # Last job: list every other job in "needs". always() makes it run even when they fail.
+    needs: [build]
+    if: always()
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Report run to dashboard
+        shell: cmd
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CONSUMER_SERVICE_URL: ${{ vars.CONSUMER_SERVICE_URL }}
+        run: call .github\scripts\report-workflow-run.bat
